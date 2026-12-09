@@ -11,8 +11,8 @@ import java.util.Random;
 public final class Chess {
     private Chess() {}
 
-    static final int P = 1, N = 2, B = 3, R = 4, Q = 5, K = 6;
-    static final int[] VALUE = { 0, 100, 320, 330, 500, 900, 0 };
+    public static final int P = 1, N = 2, B = 3, R = 4, Q = 5, K = 6;
+    public static final int[] VALUE = { 0, 100, 320, 330, 500, 900, 0 };
 
     static final int[][] KN   = { {1,2},{2,1},{-1,2},{-2,1},{1,-2},{2,-1},{-1,-2},{-2,-1} };
     static final int[][] KG   = { {1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1} };
@@ -24,8 +24,8 @@ public final class Chess {
     // =====================================================================
     //  Move
     // =====================================================================
-    static final class Move {
-        final int from, to, promo;      // promo = piece type (N,B,R,Q) or 0
+    public static final class Move {
+        public final int from, to, promo;      // promo = piece type (N,B,R,Q) or 0
         Move(int from, int to, int promo) { this.from = from; this.to = to; this.promo = promo; }
         @Override public boolean equals(Object o) {
             if (!(o instanceof Move)) return false;
@@ -39,14 +39,14 @@ public final class Chess {
     // =====================================================================
     //  Position
     // =====================================================================
-    static final class Position {
-        final int[] b = new int[64];
-        boolean white = true;
+    public static final class Position {
+        public final int[] b = new int[64];
+        public boolean white = true;
         int castle = 15;        // 1 = white O-O, 2 = white O-O-O, 4 = black O-O, 8 = black O-O-O
         int ep = -1;            // square a pawn may capture onto en passant, or -1
-        int half = 0, full = 1; // halfmove clock (50-move rule), move number
+        public int half = 0, full = 1; // halfmove clock (50-move rule), move number
 
-        static Position start() {
+        public static Position start() {
             Position p = new Position();
             int[] back = { R, N, B, Q, K, B, N, R };
             for (int c = 0; c < 8; c++) {
@@ -63,7 +63,7 @@ public final class Chess {
             return n;
         }
 
-        String key() {
+        public String key() {
             char[] k = new char[67];
             for (int i = 0; i < 64; i++) k[i] = (char) ('a' + 6 + b[i]);
             k[64] = white ? 'w' : 'b';
@@ -72,13 +72,13 @@ public final class Chess {
             return new String(k);
         }
 
-        int kingSquare(boolean whiteSide) {
+        public int kingSquare(boolean whiteSide) {
             int k = whiteSide ? K : -K;
             for (int i = 0; i < 64; i++) if (b[i] == k) return i;
             return -1;
         }
 
-        boolean inCheck(boolean whiteSide) {
+        public boolean inCheck(boolean whiteSide) {
             int ks = kingSquare(whiteSide);
             return ks >= 0 && attacked(ks, !whiteSide);
         }
@@ -200,7 +200,7 @@ public final class Chess {
         }
 
         /** Returns the position after playing m (assumes m is pseudo-legal). */
-        Position make(Move m) {
+        public Position make(Move m) {
             Position n = copy();
             int p = n.b[m.from], t = Math.abs(p), side = p > 0 ? 1 : -1;
             int captured = n.b[m.to];
@@ -232,7 +232,7 @@ public final class Chess {
             return n;
         }
 
-        List<Move> legal() {
+        public List<Move> legal() {
             List<Move> ps = new ArrayList<>(48);
             gen(ps, false);
             List<Move> out = new ArrayList<>(ps.size());
@@ -240,7 +240,7 @@ public final class Chess {
             return out;
         }
 
-        boolean insufficient() {
+        public boolean insufficient() {
             int minors = 0;
             for (int v : b) {
                 int t = Math.abs(v);
@@ -251,7 +251,7 @@ public final class Chess {
         }
 
         /** Standard algebraic notation of a legal move played from this position. */
-        String san(Move m) {
+        public String san(Move m) {
             int p = b[m.from], t = Math.abs(p);
             String s;
             if (t == K && Math.abs(m.to - m.from) == 2) {
@@ -290,13 +290,13 @@ public final class Chess {
     // =====================================================================
     //  Bot
     // =====================================================================
-    static final class Ai {
+    public static final class Ai {
         static final int INF = 1_000_000, MATE = 100_000;
         long deadline = Long.MAX_VALUE, nodes;
         boolean abort;
 
         /** level: 0 Easy, 1 Medium, 2 Hard, 3 Extreme. Returns null if there is no legal move. */
-        static Move choose(Position pos, int level, Random rnd) {
+        public static Move choose(Position pos, int level, Random rnd) {
             List<Move> legal = pos.legal();
             if (legal.isEmpty()) return null;
             if (legal.size() == 1) return legal.get(0);

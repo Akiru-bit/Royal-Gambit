@@ -12,10 +12,10 @@ import java.util.Random;
 public final class SoundFx {
     private SoundFx() {}
 
-    enum Type { MOVE, CAPTURE, CASTLE, CHECK, PROMOTE, WIN, LOSE, DRAW }
+    public enum Type { MOVE, CAPTURE, CASTLE, CHECK, PROMOTE, WIN, LOSE, DRAW }
 
-    static boolean enabled = true;
-    static float volume = 0.7f;
+    public static boolean enabled = true;
+    public static float volume = 0.7f;
 
     private static final float RATE = 44100f;
     private static final EnumMap<Type, Clip> clips = new EnumMap<>(Type.class);
@@ -23,7 +23,7 @@ public final class SoundFx {
     private static boolean failed;
 
     /** Builds all clips once (safe to call many times; call it on a background thread at start-up). */
-    static synchronized void preload() {
+    public static synchronized void preload() {
         if (!clips.isEmpty() || failed) return;
         try {
             AudioFormat fmt = new AudioFormat(RATE, 16, 1, true, false);
@@ -39,7 +39,7 @@ public final class SoundFx {
         }
     }
 
-    static synchronized void play(Type t) {
+    public static synchronized void play(Type t) {
         if (!enabled || volume <= 0.001f) return;
         preload();
         Clip c = clips.get(t);

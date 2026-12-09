@@ -13,6 +13,12 @@ import java.io.*;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Timestamp;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
@@ -59,8 +65,8 @@ public class RoyalGambit {
         for (String n : names) if (avail.contains(n)) return n;
         return names[names.length - 1];
     }
-    static final String SERIF  = pick("Cinzel", "Trajan Pro", "Cormorant Garamond", "Georgia", "Times New Roman", "Serif");
-    static final String SANS   = pick("Roboto", "Segoe UI", "Helvetica Neue", "Arial", "SansSerif");
+    public static final String SERIF  = pick("Cinzel", "Trajan Pro", "Cormorant Garamond", "Georgia", "Times New Roman", "Serif");
+    public static final String SANS   = pick("Roboto", "Segoe UI", "Helvetica Neue", "Arial", "SansSerif");
     static final String SYMBOL = pick("Segoe UI Symbol", "Apple Symbols", "DejaVu Sans", "SansSerif");
 
     // ---------- Background image (put background.png next to RoyalGambit.java) ----------
@@ -86,7 +92,7 @@ public class RoyalGambit {
     }
 
     // ---------- Helpers ----------
-    static void aa(Graphics2D g) {
+    public static void aa(Graphics2D g) {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
@@ -170,9 +176,11 @@ public class RoyalGambit {
         JComponent eye;
         boolean revealed, error;
         int radius = 8;
+        String placeholder;
 
-        Input(String placeholder, boolean password) {
+        Input(String ph, boolean password) {
             super(new BorderLayout());
+            this.placeholder = ph;
             setOpaque(false);
             field = password
                     ? new JPasswordField() {
@@ -230,6 +238,7 @@ public class RoyalGambit {
             return field instanceof JPasswordField ? new String(((JPasswordField) field).getPassword()) : field.getText();
         }
         void set(String s) { field.setText(s); }
+        void setPlaceholder(String ph) { placeholder = ph; field.repaint(); }
         void setError(boolean e) { error = e; repaint(); }
 
         void scale(int w, int fh, int gap, float px) {
@@ -448,327 +457,222 @@ public class RoyalGambit {
     }
 
     // =====================================================================
-    //  Google sign-in (OAuth 2.0 for desktop apps: system browser + PKCE + loopback redirect)
-    //  Reads ~/.royalgambit-google.properties  (client_id, client_secret)
-    // =====================================================================
-    static class GoogleAuth {
-        static final File CONFIG = new File(System.getProperty("user.home"), ".royalgambit-google.properties");
-        static boolean configured() {
-            if (!CONFIG.exists()) return false;
-            try (InputStream in = new FileInputStream(CONFIG)) {
-                Properties c = new Properties(); c.load(in);
-                return !c.getProperty("client_id", "").isBlank();
-            } catch (IOException e) { return false; }
-        }
-
-        static class Cancelled extends Exception { Cancelled() { super("Cancelled"); } }
-
-        /** Lets the UI abort a sign-in that is waiting for the browser. */
-        static class Session {
-            final java.util.concurrent.CompletableFuture<java.util.Map<String, String>> result =
-                    new java.util.concurrent.CompletableFuture<>();
-            void cancel() { result.completeExceptionally(new Cancelled()); }
-        }
-
-        /** Opens the browser, waits for the player to sign in. @return {email, displayName} */
-        static String[] signIn(Session session) throws Exception {
-            Properties c = new Properties();
-            try (InputStream in = new FileInputStream(CONFIG)) { c.load(in); }
-            String clientId = c.getProperty("client_id", "").trim();
-            String secret = c.getProperty("client_secret", "").trim();
-
-            SecureRandom rnd = new SecureRandom();
-            byte[] vb = new byte[48]; rnd.nextBytes(vb);
-            String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(vb);
-            String challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
-                    MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
-            byte[] sb = new byte[16]; rnd.nextBytes(sb);
-            String state = Base64.getUrlEncoder().withoutPadding().encodeToString(sb);
-
-            com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
-                    new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
-            try {
-                server.createContext("/", ex -> {
-                    java.util.Map<String, String> q = new java.util.HashMap<>();
-                    String raw = ex.getRequestURI().getRawQuery();
-                    if (raw != null) for (String kv : raw.split("&")) {
-                        int i = kv.indexOf('=');
-                        if (i > 0) q.put(kv.substring(0, i), java.net.URLDecoder.decode(kv.substring(i + 1), "UTF-8"));
-                    }
-                    boolean relevant = q.containsKey("code") || q.containsKey("error");
-                    String page = "<html><body style='font-family:sans-serif;text-align:center;margin-top:15%'>"
-                            + "<h2>" + (relevant ? "You can close this tab and return to Royal Gambit." : "Royal Gambit") + "</h2></body></html>";
-                    byte[] b = page.getBytes(StandardCharsets.UTF_8);
-                    ex.getResponseHeaders().set("Content-Type", "text/html; charset=UTF-8");
-                    ex.sendResponseHeaders(200, b.length);
-                    try (OutputStream o = ex.getResponseBody()) { o.write(b); }
-                    if (relevant) session.result.complete(q);       // ignore stray requests such as /favicon.ico
-                });
-                server.start();
-                String redirect = "http://127.0.0.1:" + server.getAddress().getPort();
-
-                String url = "https://accounts.google.com/o/oauth2/v2/auth"
-                        + "?client_id=" + enc(clientId)
-                        + "&redirect_uri=" + enc(redirect)
-                        + "&response_type=code"
-                        + "&scope=" + enc("openid email profile")
-                        + "&state=" + state
-                        + "&code_challenge=" + challenge
-                        + "&code_challenge_method=S256"
-                        + "&prompt=select_account";
-                if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.BROWSE))
-                    throw new IOException("Cannot open a web browser on this computer");
-                Desktop.getDesktop().browse(new java.net.URI(url));
-
-                java.util.Map<String, String> q;
-                try { q = session.result.get(3, java.util.concurrent.TimeUnit.MINUTES); }
-                catch (java.util.concurrent.ExecutionException ee) {
-                    if (ee.getCause() instanceof Cancelled) throw new Cancelled();
-                    throw ee;
-                }
-                catch (java.util.concurrent.TimeoutException te) { throw new IOException("Google sign-in timed out. Please try again."); }
-
-                if (q.containsKey("error")) throw new Cancelled();             // player pressed Cancel/Deny in the browser
-                if (!state.equals(q.get("state"))) throw new IOException("Sign-in response did not match. Please try again.");
-
-                String form = "code=" + enc(q.get("code"))
-                        + "&client_id=" + enc(clientId)
-                        + (secret.isEmpty() ? "" : "&client_secret=" + enc(secret))
-                        + "&redirect_uri=" + enc(redirect)
-                        + "&grant_type=authorization_code"
-                        + "&code_verifier=" + enc(verifier);
-                String json = post("https://oauth2.googleapis.com/token", form);
-                String idToken = jsonStr(json, "id_token");
-                if (idToken == null) throw new IOException("Google did not return an ID token");
-
-                // The token came straight from Google over HTTPS, so its signature need not be checked again.
-                String[] parts = idToken.split("\\.");
-                if (parts.length < 2) throw new IOException("Invalid ID token");
-                String payload = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
-                if (!clientId.equals(jsonStr(payload, "aud"))) throw new IOException("ID token was issued for another app");
-                String email = jsonStr(payload, "email");
-                String verified = jsonRaw(payload, "email_verified");
-                if (email == null || !"true".equals(verified)) throw new IOException("Your Google email is not verified");
-                String name = jsonStr(payload, "name");
-                return new String[] { email, name == null ? "" : name };
-            } finally {
-                server.stop(0);
-            }
-        }
-
-        static String enc(String v) throws IOException { return java.net.URLEncoder.encode(v, "UTF-8"); }
-
-        static String post(String url, String form) throws IOException {
-            java.net.HttpURLConnection h = (java.net.HttpURLConnection) java.net.URI.create(url).toURL().openConnection();
-            h.setConnectTimeout(15000);
-            h.setReadTimeout(15000);
-            h.setRequestMethod("POST");
-            h.setDoOutput(true);
-            h.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
-            try (OutputStream o = h.getOutputStream()) { o.write(form.getBytes(StandardCharsets.UTF_8)); }
-            int code = h.getResponseCode();
-            InputStream is = code >= 400 ? h.getErrorStream() : h.getInputStream();
-            String body = "";
-            if (is != null) try (InputStream in = is) { body = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
-            if (code >= 400) {
-                String d = jsonStr(body, "error_description");
-                if (d == null) d = jsonStr(body, "error");
-                throw new IOException("Google said: " + (d == null ? "HTTP " + code : d));
-            }
-            return body;
-        }
-
-        // ----- tiny JSON helpers (the payloads are flat, so no library is needed) -----
-        static String jsonStr(String json, String key) {
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("\"" + key + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(json);
-            if (!m.find()) return null;
-            String v = m.group(1);
-            StringBuilder out = new StringBuilder();
-            for (int i = 0; i < v.length(); i++) {
-                char ch = v.charAt(i);
-                if (ch != '\\' || i + 1 >= v.length()) { out.append(ch); continue; }
-                char n = v.charAt(++i);
-                switch (n) {
-                    case 'n': out.append('\n'); break;
-                    case 't': out.append('\t'); break;
-                    case 'u': out.append((char) Integer.parseInt(v.substring(i + 1, i + 5), 16)); i += 4; break;
-                    default: out.append(n);
-                }
-            }
-            return out.toString();
-        }
-        static String jsonRaw(String json, String key) {
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("\"" + key + "\"\\s*:\\s*\"?([A-Za-z0-9]+)\"?").matcher(json);
-            return m.find() ? m.group(1) : null;
-        }
-    }
-
-    // =====================================================================
-    //  "Continue with Google" button
-    // =====================================================================
-    static class GoogleButton extends JButton {
-        boolean hover;
-        GoogleButton(String t) {
-            super(t);
-            setContentAreaFilled(false); setFocusPainted(false); setBorderPainted(false); setOpaque(false);
-            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            addMouseListener(new MouseAdapter() {
-                @Override public void mouseEntered(MouseEvent e) { hover = true; repaint(); }
-                @Override public void mouseExited(MouseEvent e) { hover = false; repaint(); }
-            });
-        }
-        @Override protected void paintComponent(Graphics g0) {
-            Graphics2D g = (Graphics2D) g0.create();
-            aa(g);
-            int w = getWidth(), h = getHeight() - getInsets().bottom;
-            int r = Math.max(6, h / 6);
-            g.setColor(getModel().isPressed() ? new Color(0xE3E3E3) : hover ? new Color(0xF4F4F4) : Color.WHITE);
-            g.fill(new RoundRectangle2D.Float(0, 0, w, h, r, r));
-            Font f = getFont();
-            FontMetrics fm = g.getFontMetrics(f);
-            Font gf = f.deriveFont(Font.BOLD, f.getSize2D() * 1.25f);
-            FontMetrics gm = g.getFontMetrics(gf);
-            int gap = Math.max(8, h / 4);
-            int total = gm.stringWidth("G") + gap + fm.stringWidth(getText());
-            int x = (w - total) / 2;
-            g.setFont(gf);
-            g.setColor(new Color(0x4285F4));
-            g.drawString("G", x, (h - gm.getHeight()) / 2 + gm.getAscent());
-            g.setFont(f);
-            g.setColor(new Color(0x3C4043));
-            g.drawString(getText(), x + gm.stringWidth("G") + gap, (h - fm.getHeight()) / 2 + fm.getAscent());
-            g.dispose();
-        }
-    }
-
-    // =====================================================================
-    //  Simple local user store (salted PBKDF2 hashes - replace with a server later)
+    //  User store backed by MySQL (accounts + password_resets tables).
+    //  Same public API as the old .properties version, so AuthForm is unchanged.
+    //  Passwords / reset codes are salted PBKDF2 hashes (Base64), as before.
     // =====================================================================
     static class UserStore {
-        private final File file = new File(System.getProperty("user.home"), ".royalgambit-users.properties");
-        private final Properties p = new Properties();
-
-        UserStore() {
-            if (file.exists()) try (InputStream in = new FileInputStream(file)) { p.load(in); } catch (IOException ignored) { }
-        }
         static final int SUCCESS = 0, USERNAME_TAKEN = 1, EMAIL_TAKEN = 2;
         static final long RESET_TTL_MS = 5 * 60 * 1000L;      // reset codes are valid for 5 minutes
+        static final int MAX_RESET_TRIES = 5;
+
+        UserStore() { }
+
+        private static String b64(byte[] b) { return Base64.getEncoder().encodeToString(b); }
+        private static byte[] unb64(String s) { return Base64.getDecoder().decode(s); }
+        private static byte[] newSalt() { byte[] s = new byte[16]; new SecureRandom().nextBytes(s); return s; }
+
+        /** accounts.pw_hash holds the salt and the hash together: "salt:hash" (both Base64). */
+        private static String packPw(byte[] salt, byte[] hash) { return b64(salt) + ":" + b64(hash); }
+
+        /**
+         * Splits a stored pw_hash into {salt, hash} (Base64 strings). The separator is the first
+         * character that is not part of Base64 (":" for new accounts; "$", "|", "." and "&" also work).
+         * @return null if the value has no separator
+         */
+        private static String[] splitPw(String stored) {
+            if (stored == null) return null;
+            for (int i = 0; i < stored.length(); i++) {
+                char ch = stored.charAt(i);
+                boolean base64 = (ch < 128 && Character.isLetterOrDigit(ch)) || ch == '+' || ch == '/' || ch == '=';
+                if (!base64) return new String[] { stored.substring(0, i), stored.substring(i + 1) };
+            }
+            return null;
+        }
+
+        /** @return true if any existing account already uses this username (case-insensitive) */
+        boolean usernameTaken(String user) throws Exception {
+            try (Connection c = Database.getConnection()) {
+                return exists(c, "SELECT 1 FROM accounts WHERE username_key = ?", user.trim().toLowerCase(Locale.ROOT));
+            }
+        }
 
         /** @return true if any existing account already uses this email (case-insensitive) */
-        synchronized boolean emailTaken(String email) {
-            for (String key : p.stringPropertyNames())
-                if (key.endsWith(".email") && p.getProperty(key).trim().equalsIgnoreCase(email.trim())) return true;
-            return false;
+        boolean emailTaken(String email) throws Exception {
+            try (Connection c = Database.getConnection();
+                 PreparedStatement ps = c.prepareStatement("SELECT 1 FROM accounts WHERE email = ?")) {
+                ps.setString(1, email.trim());
+                try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+            }
         }
-        /** @return SUCCESS, USERNAME_TAKEN or EMAIL_TAKEN */
-        synchronized int register(String user, String email, String pw) throws Exception {
-            String k = user.toLowerCase(Locale.ROOT);
-            if (p.containsKey(k + ".hash") || p.containsKey(k + ".name")) return USERNAME_TAKEN;
-            if (emailTaken(email)) return EMAIL_TAKEN;
-            byte[] salt = new byte[16];
-            new SecureRandom().nextBytes(salt);
-            p.setProperty(k + ".name", user);
-            p.setProperty(k + ".email", email);
-            p.setProperty(k + ".salt", Base64.getEncoder().encodeToString(salt));
-            p.setProperty(k + ".hash", Base64.getEncoder().encodeToString(hash(pw.toCharArray(), salt)));
-            save();
-            return SUCCESS;
-        }
-        /**
-         * Signs in (or creates) the account that belongs to a verified Google email.
-         * Google accounts have no password of their own.
-         * @return the Royal Gambit username
-         */
-        synchronized String loginWithGoogle(String email, String googleName) throws Exception {
-            String existing = keyForEmail(email);
-            if (existing != null) return p.getProperty(existing + ".name");
 
-            String source = googleName == null || googleName.isBlank() ? email.substring(0, email.indexOf('@')) : googleName;
-            String base = source.replaceAll("[^A-Za-z0-9_]", "");
-            if (base.length() < 3) base = "Player" + base;
-            if (base.length() > 12) base = base.substring(0, 12);
-            String name = base;
-            SecureRandom rnd = new SecureRandom();
-            while (p.containsKey(name.toLowerCase(Locale.ROOT) + ".name"))
-                name = base + String.format("%03d", rnd.nextInt(1000));
-            String k = name.toLowerCase(Locale.ROOT);
-            p.setProperty(k + ".name", name);
-            p.setProperty(k + ".email", email);
-            p.setProperty(k + ".google", "true");
-            save();
-            return name;
+        /** @return SUCCESS, USERNAME_TAKEN or EMAIL_TAKEN */
+        int register(String user, String email, String pw) throws Exception {
+            String key = user.toLowerCase(Locale.ROOT);
+            byte[] salt = newSalt();
+            String hash = packPw(salt, hash(pw.toCharArray(), salt));
+            try (Connection c = Database.getConnection()) {
+                c.setAutoCommit(false);
+                try {
+                    if (exists(c, "SELECT 1 FROM accounts WHERE username_key = ?", key)) return USERNAME_TAKEN;
+                    if (exists(c, "SELECT 1 FROM accounts WHERE email = ?", email.trim())) return EMAIL_TAKEN;
+
+                    int id;
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "INSERT INTO accounts (username, username_key, nickname, email, pw_hash) VALUES (?,?,?,?,?)",
+                            Statement.RETURN_GENERATED_KEYS)) {
+                        ps.setString(1, user);
+                        ps.setString(2, key);
+                        ps.setString(3, user.length() > 32 ? user.substring(0, 32) : user);   // nickname starts as the typed username
+                        ps.setString(4, email.trim());
+                        ps.setString(5, hash);               // "salt:hash" in the single pw_hash column
+                        ps.executeUpdate();
+                        try (ResultSet rs = ps.getGeneratedKeys()) { rs.next(); id = rs.getInt(1); }
+                    }
+                    // every account gets its default stats / streak rows
+                    // (settings stay in local Preferences, so there is no user_settings table)
+                    for (String sql : new String[] {
+                            "INSERT IGNORE INTO user_stats (account_id) VALUES (?)",
+                            "INSERT IGNORE INTO login_streaks (account_id) VALUES (?)" }) {
+                        try (PreparedStatement ps = c.prepareStatement(sql)) { ps.setInt(1, id); ps.executeUpdate(); }
+                    }
+                    c.commit();
+                    return SUCCESS;
+                } catch (SQLException ex) {
+                    c.rollback();
+                    if ("23000".equals(ex.getSQLState())) {      // duplicate key: someone registered at the same moment
+                        if (exists2(user, key, email)) return USERNAME_TAKEN;
+                        return EMAIL_TAKEN;
+                    }
+                    throw ex;
+                }
+            }
         }
+
+        private static boolean exists(Connection c, String sql, String val) throws SQLException {
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, val);
+                try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+            }
+        }
+        /** After a duplicate-key race: was it the username that collided? */
+        private static boolean exists2(String user, String key, String email) {
+            try (Connection c = Database.getConnection()) {
+                return exists(c, "SELECT 1 FROM accounts WHERE username_key = ?", key);
+            } catch (SQLException e) { return false; }
+        }
+
         /** @return the account's display name on success, otherwise null */
-        synchronized String login(String user, String pw) throws Exception {
-            String k = user.toLowerCase(Locale.ROOT);
-            String salt = p.getProperty(k + ".salt");
-            if (salt == null) return null;
-            byte[] expected = Base64.getDecoder().decode(p.getProperty(k + ".hash"));
-            byte[] actual = hash(pw.toCharArray(), Base64.getDecoder().decode(salt));
-            return MessageDigest.isEqual(expected, actual) ? p.getProperty(k + ".name") : null;
+        String login(String user, String pw) throws Exception {
+            String key = user.toLowerCase(Locale.ROOT);
+            try (Connection c = Database.getConnection();
+                 PreparedStatement ps = c.prepareStatement(
+                         "SELECT id, username, pw_hash FROM accounts WHERE username_key = ?")) {
+                ps.setString(1, key);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return null;
+                    String[] parts = splitPw(rs.getString("pw_hash"));
+                    if (parts == null) return null;
+                    byte[] expected, actual;
+                    try {
+                        expected = unb64(parts[1]);
+                        actual = hash(pw.toCharArray(), unb64(parts[0]));
+                    } catch (IllegalArgumentException badBase64) { return null; }
+                    if (!MessageDigest.isEqual(expected, actual)) return null;
+                    int id = rs.getInt("id");
+                    String name = rs.getString("username");
+                    try (PreparedStatement up = c.prepareStatement(
+                            "UPDATE accounts SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?")) {
+                        up.setInt(1, id); up.executeUpdate();
+                    }
+                    return name;
+                }
+            }
         }
+
         static byte[] hash(char[] pw, byte[] salt) throws Exception {
             return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
                     .generateSecret(new PBEKeySpec(pw, salt, 120_000, 256)).getEncoded();
         }
 
         // ----- password reset -----
-        private void save() throws IOException {
-            try (OutputStream out = new FileOutputStream(file)) { p.store(out, "Royal Gambit users"); }
-        }
-        private String keyForEmail(String email) {
-            for (String key : p.stringPropertyNames())
-                if (key.endsWith(".email") && p.getProperty(key).trim().equalsIgnoreCase(email.trim()))
-                    return key.substring(0, key.length() - ".email".length());
-            return null;
-        }
-        private void clearReset(String k) {
-            p.remove(k + ".resetSalt"); p.remove(k + ".resetHash");
-            p.remove(k + ".resetExp");  p.remove(k + ".resetTries");
-        }
 
         /** @return {displayName, code} or null if no account uses this email */
-        synchronized String[] createResetCode(String email) throws Exception {
-            String k = keyForEmail(email);
-            if (k == null) return null;
-            SecureRandom rnd = new SecureRandom();
-            String code = String.format("%06d", rnd.nextInt(1_000_000));
-            byte[] salt = new byte[16];
-            rnd.nextBytes(salt);
-            p.setProperty(k + ".resetSalt", Base64.getEncoder().encodeToString(salt));
-            p.setProperty(k + ".resetHash", Base64.getEncoder().encodeToString(hash(code.toCharArray(), salt)));
-            p.setProperty(k + ".resetExp", String.valueOf(System.currentTimeMillis() + RESET_TTL_MS));
-            p.setProperty(k + ".resetTries", "0");
-            save();
-            return new String[] { p.getProperty(k + ".name"), code };
+        String[] createResetCode(String email) throws Exception {
+            try (Connection c = Database.getConnection()) {
+                int id; String name;
+                try (PreparedStatement ps = c.prepareStatement("SELECT id, username FROM accounts WHERE email = ?")) {
+                    ps.setString(1, email.trim());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) return null;
+                        id = rs.getInt("id"); name = rs.getString("username");
+                    }
+                }
+                SecureRandom rnd = new SecureRandom();
+                String code = String.format("%06d", rnd.nextInt(1_000_000));
+                byte[] salt = newSalt();
+                try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO password_resets (account_id, code_hash, expires_at, tries) "
+                      + "VALUES (?,?,?,0) ON DUPLICATE KEY UPDATE "
+                      + "code_hash = VALUES(code_hash), "
+                      + "expires_at = VALUES(expires_at), tries = 0")) {
+                    ps.setInt(1, id);
+                    ps.setString(2, packPw(salt, hash(code.toCharArray(), salt)));   // "salt:hash" in the single code_hash column
+                    ps.setTimestamp(3, new Timestamp(System.currentTimeMillis() + RESET_TTL_MS));
+                    ps.executeUpdate();
+                }
+                return new String[] { name, code };
+            }
         }
 
         /** @return null on success, otherwise an error message */
-        synchronized String resetPassword(String email, String code, String newPw) throws Exception {
-            String k = keyForEmail(email);
-            if (k == null || p.getProperty(k + ".resetHash") == null) return "Invalid or expired code";
-            int tries = Integer.parseInt(p.getProperty(k + ".resetTries", "0"));
-            long exp = Long.parseLong(p.getProperty(k + ".resetExp", "0"));
-            if (System.currentTimeMillis() > exp || tries >= 5) {
-                clearReset(k); save();
-                return "Code expired - please request a new one";
+        String resetPassword(String email, String code, String newPw) throws Exception {
+            try (Connection c = Database.getConnection()) {
+                c.setAutoCommit(false);
+                int id; String stored; Timestamp exp; int tries;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT a.id, r.code_hash, r.expires_at, r.tries "
+                      + "FROM accounts a JOIN password_resets r ON r.account_id = a.id "
+                      + "WHERE a.email = ? FOR UPDATE")) {
+                    ps.setString(1, email.trim());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) return "Invalid or expired code";
+                        id = rs.getInt("id"); stored = rs.getString("code_hash");
+                        exp = rs.getTimestamp("expires_at"); tries = rs.getInt("tries");
+                    }
+                }
+                if (System.currentTimeMillis() > exp.getTime() || tries >= MAX_RESET_TRIES) {
+                    deleteReset(c, id); c.commit();
+                    return "Code expired - please request a new one";
+                }
+                String[] parts = splitPw(stored);   // {salt, hash}
+                boolean ok = parts != null
+                        && MessageDigest.isEqual(unb64(parts[1]), hash(code.toCharArray(), unb64(parts[0])));
+                if (!ok) {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "UPDATE password_resets SET tries = tries + 1 WHERE account_id = ?")) {
+                        ps.setInt(1, id); ps.executeUpdate();
+                    }
+                    c.commit();
+                    return "Wrong code";
+                }
+                if (newPw == null) return null;     // code is right, but the new password is not valid yet: change nothing
+                byte[] salt = newSalt();
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE accounts SET pw_hash = ? WHERE id = ?")) {
+                    ps.setString(1, packPw(salt, hash(newPw.toCharArray(), salt)));
+                    ps.setInt(2, id);
+                    ps.executeUpdate();
+                }
+                deleteReset(c, id);
+                c.commit();
+                return null;
             }
-            byte[] expected = Base64.getDecoder().decode(p.getProperty(k + ".resetHash"));
-            byte[] actual = hash(code.toCharArray(), Base64.getDecoder().decode(p.getProperty(k + ".resetSalt")));
-            if (!MessageDigest.isEqual(expected, actual)) {
-                p.setProperty(k + ".resetTries", String.valueOf(tries + 1));
-                save();
-                return "Wrong code";
+        }
+        private static void deleteReset(Connection c, int id) throws SQLException {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM password_resets WHERE account_id = ?")) {
+                ps.setInt(1, id); ps.executeUpdate();
             }
-            byte[] salt = new byte[16];
-            new SecureRandom().nextBytes(salt);
-            p.setProperty(k + ".salt", Base64.getEncoder().encodeToString(salt));
-            p.setProperty(k + ".hash", Base64.getEncoder().encodeToString(hash(newPw.toCharArray(), salt)));
-            clearReset(k);
-            save();
-            return null;
         }
     }
 
@@ -782,9 +686,10 @@ public class RoyalGambit {
         int fh = 44;
 
         final JLabel titleLbl = new JLabel("Create Account", SwingConstants.CENTER);
-        final Input user = new Input("Username", false);
-        final Input email = new Input("Email", false);
-        final Input pass = new Input("Password", true);
+        final Input user = new Input("e.g. Knight_42", false);
+        final Input email = new Input("e.g. name@example.com", false);
+        final Input pass = new Input("At least 6 characters", true);
+        final JLabel userLbl = fieldLabel("Username"), emailLbl = fieldLabel("Email"), passLbl = fieldLabel("Password");
         final GoldCheck terms = new GoldCheck(), remember = new GoldCheck();
         final JLabel termsText = lbl("I agree to the"), rememberText = lbl("Remember me");
         final JLabel msg = lbl(" "), switchText = lbl("Already have an account?");
@@ -792,9 +697,15 @@ public class RoyalGambit {
         final Link forgot = new Link("Forgot password?", this::forgotPassword);
         final Link switchLink = new Link("Log In", () -> setMode(!registerMode));
         final GoldButton submit = new GoldButton("REGISTER");
-        final GoogleButton googleBtn = new GoogleButton("Continue with Google");
         final JPanel termsRow = row(), loginRow = row(), switchRow = row(), guestRow = row();
         final Link guestLink = new Link("Play as Guest", () -> onGuest(this));
+
+        /** Small left-aligned caption shown above an input field. */
+        static JLabel fieldLabel(String t) {
+            JLabel l = new JLabel(t, SwingConstants.LEFT);
+            l.setForeground(CREAM);
+            return l;
+        }
 
         static JPanel row() {
             JPanel p = new JPanel();
@@ -835,12 +746,24 @@ public class RoyalGambit {
             guestRow.add(guestLink);
             guestRow.add(Box.createHorizontalGlue());
 
-            JComponent[] all = { titleLbl, user, email, pass, termsRow, loginRow, msg, submit, googleBtn, switchRow, guestRow };
+            JComponent[] all = { titleLbl, userLbl, user, emailLbl, email, passLbl, pass, termsRow, loginRow, msg, submit, switchRow, guestRow };
             for (JComponent c : all) { c.setAlignmentX(Component.CENTER_ALIGNMENT); add(c); }
             loginRow.setVisible(false);
 
             submit.addActionListener(e -> submit());
-            googleBtn.addActionListener(e -> googleSignIn());
+            liveTimer.setRepeats(false);
+            javax.swing.event.DocumentListener live = new javax.swing.event.DocumentListener() {
+                public void insertUpdate(javax.swing.event.DocumentEvent e) { scheduleLiveCheck(); }
+                public void removeUpdate(javax.swing.event.DocumentEvent e) { scheduleLiveCheck(); }
+                public void changedUpdate(javax.swing.event.DocumentEvent e) { }
+            };
+            FocusAdapter liveOnBlur = new FocusAdapter() {
+                @Override public void focusLost(FocusEvent e) { if (registerMode) { liveTimer.stop(); liveCheck(); } }
+            };
+            for (Input in : new Input[] { user, email }) {
+                in.field.getDocument().addDocumentListener(live);
+                in.field.addFocusListener(liveOnBlur);
+            }
             for (Input in : new Input[] { user, email, pass }) {
                 in.field.addActionListener(e -> submit.doClick());
                 in.field.addKeyListener(new KeyAdapter() {
@@ -851,7 +774,7 @@ public class RoyalGambit {
 
         // ----- responsive sizing -----
         void applyScale(int rootW, int rootH) {
-            fh = clamp((int) (rootH * 0.058), 34, 56);
+            fh = clamp((int) (rootH * 0.050), 32, 52);
             int formW = Math.min(clamp((int) (rootW * 0.36), 300, 520), rootW - 32);
             int pad = Math.max(16, (int) (formW * 0.11));
             int innerW = formW - 2 * pad;
@@ -874,6 +797,14 @@ public class RoyalGambit {
             email.scale(innerW, fh, gap, base * 1.1f);
             pass.scale(innerW, fh, gap, base * 1.1f);
 
+            Font labelFont = new Font(SANS, Font.BOLD, Math.round(base * 0.9f));
+            int labelGap = Math.max(3, gap / 3);
+            for (JLabel l : new JLabel[] { userLbl, emailLbl, passLbl }) {
+                l.setFont(labelFont);
+                l.setBorder(new EmptyBorder(0, 0, labelGap, 0));
+                fix(l, innerW, (int) (base * 1.3) + labelGap);
+            }
+
             Font small = new Font(SANS, Font.PLAIN, Math.round(base));
             for (JLabel l : new JLabel[] { termsText, rememberText, switchText }) l.setFont(small);
             termsLink.size(base); forgot.size(base); switchLink.size(base); guestLink.size(base);
@@ -894,9 +825,6 @@ public class RoyalGambit {
             submit.setBorder(new EmptyBorder(0, 0, btnGap, 0));
             submit.setFont(new Font(SANS, Font.BOLD, Math.round(base * 1.15f)));
             fix(submit, innerW, fh + btnGap);
-            googleBtn.setBorder(new EmptyBorder(0, 0, btnGap, 0));
-            googleBtn.setFont(new Font(SANS, Font.BOLD, Math.round(base * 1.05f)));
-            fix(googleBtn, innerW, fh + btnGap);
 
             fix(switchRow, innerW, (int) (base * 1.8));
             guestRow.setBorder(new EmptyBorder((int) (gap * 0.6), 0, 0, 0));
@@ -905,11 +833,49 @@ public class RoyalGambit {
             repaint();
         }
 
+        // ----- live "already taken" check (registration only) -----
+        static final String EMAIL_RE = "^[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+$";
+        int checkSeq = 0;
+        final javax.swing.Timer liveTimer = new javax.swing.Timer(450, e -> liveCheck());
+
+        void scheduleLiveCheck() { if (registerMode) liveTimer.restart(); }
+
+        /** Asks MySQL (off the UI thread) whether the typed username / email already belong to an account. */
+        void liveCheck() {
+            if (!registerMode) return;
+            final String u = user.text().trim(), em = email.text().trim();
+            final boolean chkUser = u.matches("[A-Za-z0-9_]{3,16}");
+            final boolean chkMail = em.matches(EMAIL_RE);
+            if (!chkUser && !chkMail) return;
+            final int seq = ++checkSeq;
+            new SwingWorker<boolean[], Void>() {
+                @Override protected boolean[] doInBackground() throws Exception {
+                    return new boolean[] { chkUser && store.usernameTaken(u), chkMail && store.emailTaken(em) };
+                }
+                @Override protected void done() {
+                    if (seq != checkSeq || !registerMode) return;      // stale result
+                    try {
+                        boolean[] r = get();
+                        clearErrors();
+                        user.setError(r[0]); email.setError(r[1]);
+                        if (r[0] && r[1]) { msg.setForeground(RoyalGambit.ERROR); msg.setText("Username and email are already taken"); }
+                        else if (r[0])    { msg.setForeground(RoyalGambit.ERROR); msg.setText("That username is already taken"); }
+                        else if (r[1])    { msg.setForeground(RoyalGambit.ERROR); msg.setText("This email is already registered"); }
+                        else if (chkUser) { msg.setForeground(OK);    msg.setText("Username is available"); }
+                    } catch (Exception ignored) { /* DB offline: the Register button reports it */ }
+                }
+            }.execute();
+        }
+
         // ----- mode switch -----
         void setMode(boolean register) {
+            liveTimer.stop(); checkSeq++;
             registerMode = register;
             titleLbl.setText(register ? "Create Account" : "Welcome Back");
             email.setVisible(register);
+            emailLbl.setVisible(register);
+            user.setPlaceholder(register ? "e.g. Knight_42  (3-16 letters/numbers/_)" : "e.g. Knight_42");
+            pass.setPlaceholder(register ? "At least 6 characters" : "");
             termsRow.setVisible(register);
             loginRow.setVisible(!register);
             submit.setText(register ? "REGISTER" : "LOG IN");
@@ -948,7 +914,7 @@ public class RoyalGambit {
                     if (!terms.selected) { fail(null, "Please accept the Terms of Service"); return; }
                     int result = store.register(u, e, p);
                     if (result == UserStore.USERNAME_TAKEN) { fail(user, "That username is already taken"); return; }
-                    if (result == UserStore.EMAIL_TAKEN) { fail(email, "This email account is already taken"); return; }
+                    if (result == UserStore.EMAIL_TAKEN) { fail(email, "This email is already registered"); return; }
                     setMode(false);
                     user.set(u);
                     msg.setForeground(OK);
@@ -960,68 +926,13 @@ public class RoyalGambit {
                     String name = store.login(u, p);
                     if (name == null) { fail(pass, "Wrong username or password"); return; }
                     if (remember.selected) prefs.put("lastUser", name); else prefs.remove("lastUser");
+                    prefs.put(SESSION_KEY, name);          // stay signed in until Log Out
+                    flushPrefs(prefs);
                     onLoginSuccess(this, name);
                 }
             } catch (Exception ex) {
                 fail(null, "Something went wrong: " + ex.getMessage());
             }
-        }
-
-        void googleSignIn() {
-            if (registerMode && !terms.selected) { fail(null, "Please accept the Terms of Service"); return; }
-            if (!GoogleAuth.configured()) {
-                JOptionPane.showMessageDialog(this,
-                        "Google sign-in is not set up on this computer yet.\n\n"
-                        + "Create the file:\n" + GoogleAuth.CONFIG.getAbsolutePath() + "\n"
-                        + "with these two lines:\nclient_id=YOUR_CLIENT_ID\nclient_secret=YOUR_CLIENT_SECRET",
-                        "Google sign-in", JOptionPane.WARNING_MESSAGE);
-                return;
-            }
-            clearErrors();
-            final GoogleAuth.Session session = new GoogleAuth.Session();
-
-            final JDialog wait = new JDialog(SwingUtilities.getWindowAncestor(this), "Google sign-in",
-                    Dialog.ModalityType.APPLICATION_MODAL);
-            wait.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
-            wait.setResizable(false);
-            JProgressBar bar = new JProgressBar();
-            bar.setIndeterminate(true);
-            JButton cancel = new JButton("Cancel");
-            cancel.addActionListener(ev -> session.cancel());
-            wait.addWindowListener(new WindowAdapter() {
-                @Override public void windowClosing(WindowEvent we) { session.cancel(); }
-            });
-            JPanel box = new JPanel(new BorderLayout(0, 12));
-            box.setBorder(new EmptyBorder(18, 24, 14, 24));
-            box.add(new JLabel("Finish signing in with Google in your browser...", SwingConstants.CENTER), BorderLayout.NORTH);
-            box.add(bar, BorderLayout.CENTER);
-            JPanel south = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
-            south.add(cancel);
-            box.add(south, BorderLayout.SOUTH);
-            wait.getContentPane().add(box);
-            wait.pack();
-            wait.setSize(Math.max(wait.getWidth(), 360), wait.getHeight());
-            wait.setLocationRelativeTo(this);
-
-            new SwingWorker<String[], Void>() {
-                @Override protected String[] doInBackground() throws Exception { return GoogleAuth.signIn(session); }
-                @Override protected void done() {
-                    wait.dispose();
-                    try {
-                        String[] g = get();
-                        String name = store.loginWithGoogle(g[0], g[1]);
-                        prefs.remove("lastUser");
-                        onLoginSuccess(AuthForm.this, name);
-                    } catch (java.util.concurrent.ExecutionException ee) {
-                        Throwable c = ee.getCause();
-                        if (c instanceof GoogleAuth.Cancelled) { msg.setText(" "); return; }
-                        fail(null, "Google sign-in failed: " + (c instanceof Exception ? Mailer.friendly((Exception) c) : c));
-                    } catch (Exception ex) {
-                        fail(null, "Google sign-in failed: " + ex.getMessage());
-                    }
-                }
-            }.execute();
-            wait.setVisible(true);          // blocks until done() closes it (or the player cancels)
         }
 
         /** Creates a fresh code (replacing any old one) and emails it. @return null if the email is unknown. */
@@ -1169,10 +1080,14 @@ public class RoyalGambit {
                 String np = new String(n1.getPassword());
                 String er;
                 if (code.getText().trim().isEmpty()) er = "Enter the 6-digit code";
-                else if (np.length() < 6) er = "Password must be at least 6 characters";
-                else if (!np.equals(new String(n2.getPassword()))) er = "Passwords do not match";
                 else {
-                    try { er = store.resetPassword(email, code.getText().trim(), np); }
+                    // check the code first, so every wrong code is counted even if the password boxes are not filled in
+                    String pwErr = np.length() < 6 ? "Password must be at least 6 characters"
+                            : !np.equals(new String(n2.getPassword())) ? "Passwords do not match" : null;
+                    try {
+                        er = store.resetPassword(email, code.getText().trim(), pwErr == null ? np : null);
+                        if (er == null) er = pwErr;
+                    }
                     catch (Exception ex) { er = "Something went wrong: " + ex.getMessage(); }
                 }
                 if (er == null) {
@@ -1223,6 +1138,21 @@ public class RoyalGambit {
         }
     }
 
+    /** Opens the full main menu (Page.java) if it is compiled alongside; otherwise falls back to the built-in simple menu. */
+    static void launchPage(String method, String username) {
+        try {
+            Class<?> pageClass = Class.forName("Page");
+            java.lang.reflect.Method m = (username == null)
+                    ? pageClass.getDeclaredMethod(method)
+                    : pageClass.getDeclaredMethod(method, String.class);
+            m.setAccessible(true);
+            if (username == null) m.invoke(null); else m.invoke(null, username);
+        } catch (Throwable t) {
+            t.printStackTrace();   // shows why Page could not open
+            MainMenu.open(username == null ? "Guest" : username);
+        }
+    }
+
     /** Guest: skips login/register. Nothing is saved to this computer. */
     static void onGuest(Component parent) {
         int c = JOptionPane.showConfirmDialog(parent,
@@ -1231,14 +1161,14 @@ public class RoyalGambit {
         if (c != JOptionPane.OK_OPTION) return;
         Window w = SwingUtilities.getWindowAncestor(parent);
         if (w != null) w.dispose();
-        Page.openGuest();
+        launchPage("openGuest", null);
     }
 
     /** Hook: open your main menu / lobby here. */
     static void onLoginSuccess(Component parent, String username) {
         Window w = SwingUtilities.getWindowAncestor(parent);
         if (w != null) w.dispose();
-        Page.open(username);
+        launchPage("open", username);
     }
 
     static final String TAGLINE = "PLAY. OUTSMART. REIGN.";
@@ -1532,8 +1462,444 @@ public class RoyalGambit {
         }
     }
 
-    /** Shows the login screen (used at startup and after Log Out). */
+    // =====================================================================
+    //  Intro opening: animated title screen shown before register / login.
+    //  Click or press any key to skip.
+    // =====================================================================
+    static class Intro extends JFrame {
+        static final int TOTAL_MS = 6000;
+        static final int FADE_OUT_MS = 800;
+        static final String PIECES = "\u2654\u2655\u2656\u2657\u2658\u2659";
+
+        // ---- logo (put logo.png next to RoyalGambit.java; falls back to the chess-piece row if missing) ----
+        static final int LOGO_H = 250;
+        static final BufferedImage LOGO = loadLogo();
+        /** Backdrop colour taken from the logo's corner so its edges blend in seamlessly. */
+        static final Color LOGO_BG = logoBackdrop();
+
+        static BufferedImage loadLogo() {
+            try {
+                BufferedImage src = null;
+                File f = new File("logo.png");
+                if (f.exists()) src = ImageIO.read(f);
+                else {
+                    java.net.URL u = RoyalGambit.class.getResource("/logo.png");
+                    if (u != null) src = ImageIO.read(u);
+                }
+                if (src == null) return null;
+                int th = LOGO_H * 2;                                   // keep 2x for crisp HiDPI scaling
+                int tw = Math.round(src.getWidth() * (th / (float) src.getHeight()));
+                return cutBackground(smooth(src, tw, th));
+            } catch (IOException ignored) { return null; }
+        }
+        /** Makes the picture's light, slightly uneven backdrop transparent (flood fill from the edges, so white
+         *  chessboard squares inside the artwork are untouched). */
+        static BufferedImage cutBackground(BufferedImage img) {
+            int w = img.getWidth(), h = img.getHeight();
+            boolean[] seen = new boolean[w * h];
+            int[] q = new int[w * h];
+            int head = 0, tail = 0;
+            for (int x = 0; x < w; x++) { q[tail++] = x; q[tail++] = (h - 1) * w + x; }
+            for (int y = 1; y < h - 1; y++) { q[tail++] = y * w; q[tail++] = y * w + w - 1; }
+            // the border seeds were added twice at the corners; that is harmless
+            int[] dx = { 1, -1, 0, 0 }, dy = { 0, 0, 1, -1 };
+            while (head < tail) {
+                int idx = q[head++];
+                if (seen[idx]) continue;
+                int x = idx % w, y = idx / w;
+                int p = img.getRGB(x, y);
+                int r = (p >> 16) & 255, gg = (p >> 8) & 255, b = p & 255;
+                int mx = Math.max(r, Math.max(gg, b)), mn = Math.min(r, Math.min(gg, b));
+                if (mn < 205 || mx - mn > 24) continue;             // artwork pixel: stop here
+                seen[idx] = true;
+                img.setRGB(x, y, p & 0x00FFFFFF);                    // transparent
+                for (int d = 0; d < 4; d++) {
+                    int nx = x + dx[d], ny = y + dy[d];
+                    if (nx >= 0 && ny >= 0 && nx < w && ny < h && !seen[ny * w + nx]) {
+                        if (tail >= q.length) { q = java.util.Arrays.copyOf(q, q.length * 2); }
+                        q[tail++] = ny * w + nx;
+                    }
+                }
+            }
+            return img;
+        }
+        /** Matches the logo's own off-white so the picture sits on the screen without a visible box. */
+        static Color logoBackdrop() { return LOGO == null ? BG_DARK : new Color(0xF6F7F3); }
+        /** Fades the outer edge of the image to transparent (hides the uneven grey vignette in the picture's corners). */
+        static BufferedImage feather(BufferedImage img, float frac) {
+            int w = img.getWidth(), h = img.getHeight();
+            float fx = Math.max(1f, w * frac), fy = Math.max(1f, h * frac);
+            for (int y = 0; y < h; y++) {
+                float ay = Math.min(1f, Math.min(y, h - 1 - y) / fy);
+                for (int x = 0; x < w; x++) {
+                    float ax = Math.min(1f, Math.min(x, w - 1 - x) / fx);
+                    float k = Math.min(ax, ay);
+                    k = k * k * (3f - 2f * k);                       // smoothstep
+                    int p = img.getRGB(x, y);
+                    int a = Math.round(((p >>> 24) & 0xFF) * k);
+                    img.setRGB(x, y, (a << 24) | (p & 0xFFFFFF));
+                }
+            }
+            return img;
+        }
+        /** High-quality downscale: halve repeatedly, then a final bicubic step. */
+        static BufferedImage smooth(BufferedImage src, int tw, int th) {
+            BufferedImage cur = src;
+            int w = src.getWidth(), h = src.getHeight();
+            while (w / 2 >= tw && h / 2 >= th) {
+                w /= 2; h /= 2;
+                cur = scaleStep(cur, w, h);
+            }
+            return scaleStep(cur, tw, th);
+        }
+        static BufferedImage scaleStep(BufferedImage src, int w, int h) {
+            BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = out.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.drawImage(src, 0, 0, w, h, null);
+            g.dispose();
+            return out;
+        }
+
+        final Runnable next;
+        final long start = System.currentTimeMillis();
+        final Timer timer;
+        boolean finished;
+
+        /** Plays the intro, then runs {@code next} (on the Swing thread). */
+        static void show(Runnable next) { new Intro(next).setVisible(true); }
+
+        Intro(Runnable next) {
+            super("Royal Gambit");
+            this.next = next;
+            setUndecorated(true);
+            setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+            Stage stage = new Stage();
+            setContentPane(stage);
+            setSize(1000, 580);
+            setLocationRelativeTo(null);
+
+            MouseAdapter skipMouse = new MouseAdapter() {
+                @Override public void mousePressed(MouseEvent e) { finish(); }
+            };
+            KeyAdapter skipKey = new KeyAdapter() {
+                @Override public void keyPressed(KeyEvent e) { finish(); }
+            };
+            stage.addMouseListener(skipMouse);
+            stage.addKeyListener(skipKey);
+            addKeyListener(skipKey);
+            stage.setFocusable(true);
+
+            timer = new Timer(16, e -> {
+                stage.repaint();
+                if (System.currentTimeMillis() - start >= TOTAL_MS) finish();
+            });
+            addWindowListener(new WindowAdapter() {
+                @Override public void windowOpened(WindowEvent e) { stage.requestFocusInWindow(); }
+            });
+            timer.start();
+        }
+
+        void finish() {
+            if (finished) return;
+            finished = true;
+            timer.stop();
+            dispose();
+            if (next != null) next.run();
+        }
+
+        static float ramp(long t, long from, long dur) {
+            float x = Math.max(0f, Math.min(1f, (t - from) / (float) dur));
+            return 1f - (1f - x) * (1f - x) * (1f - x);          // ease-out cubic
+        }
+        static Color alpha(Color c, float a) {
+            return new Color(c.getRed(), c.getGreen(), c.getBlue(), clamp(Math.round(255 * a), 0, 255));
+        }
+        /** Smooth ease-in-out progress (0..1) for an animation that starts at {@code from} and lasts {@code dur} ms. */
+        static float prog(long t, long from, long dur) {
+            float x = Math.max(0f, Math.min(1f, (t - from) / (float) dur));
+            return x * x * (3f - 2f * x);
+        }
+
+        class Stage extends JPanel {
+            // drifting gold specks (fixed seed so every launch looks the same)
+            final int N = 30;
+            final float[] spX = new float[N], spY = new float[N], spSize = new float[N],
+                          spSpeed = new float[N], spPhase = new float[N];
+            Stage() {
+                setOpaque(true);
+                java.util.Random rnd = new java.util.Random(11);
+                for (int i = 0; i < N; i++) {
+                    spX[i] = rnd.nextFloat(); spY[i] = rnd.nextFloat();
+                    spSize[i] = 1.2f + rnd.nextFloat() * 2.4f;
+                    spSpeed[i] = 0.4f + rnd.nextFloat() * 0.9f;
+                    spPhase[i] = rnd.nextFloat() * 6.28f;
+                }
+            }
+
+            void diamond(Graphics2D g, double cx, double cy, double r) {
+                Path2D p = new Path2D.Double();
+                p.moveTo(cx, cy - r); p.lineTo(cx + r, cy); p.lineTo(cx, cy + r); p.lineTo(cx - r, cy); p.closePath();
+                g.fill(p);
+            }
+
+            /** The refined presentation used when logo.png is available. */
+            void paintElegant(Graphics2D g, int w, int h, long t) {
+                float cx = w / 2f;
+
+                // soft light backdrop with a gentle vignette
+                g.setColor(LOGO_BG);
+                g.fillRect(0, 0, w, h);
+                g.setPaint(new RadialGradientPaint(new Point2D.Float(cx, h * 0.40f), Math.max(w, h) * 0.78f,
+                        new float[] { 0f, 1f }, new Color[] { new Color(0xFEFEFC), new Color(0xE8E9E1) }));
+                g.fillRect(0, 0, w, h);
+
+                // drifting gold specks
+                float sa = prog(t, 500, 1800);
+                for (int i = 0; i < N; i++) {
+                    float x = spX[i] * w + (float) Math.sin(t * 0.0005 * spSpeed[i] + spPhase[i]) * 16f;
+                    float y = h * (1f - ((spY[i] + t * spSpeed[i] / 42000f) % 1f));
+                    float tw = 0.55f + 0.45f * (float) Math.sin(t * 0.0012 * spSpeed[i] + spPhase[i]);
+                    g.setColor(alpha(GOLD, 0.30f * tw * sa));
+                    g.fill(new Ellipse2D.Float(x - spSize[i] / 2, y - spSize[i] / 2, spSize[i], spSize[i]));
+                }
+
+                // thin double gold frame with corner diamonds
+                float fa = prog(t, 100, 1400);
+                g.setStroke(new BasicStroke(1.3f));
+                g.setColor(alpha(GOLD, 0.70f * fa));
+                g.draw(new Rectangle2D.Float(18, 18, w - 36, h - 36));
+                g.setStroke(new BasicStroke(1f));
+                g.setColor(alpha(GOLD, 0.32f * fa));
+                g.draw(new Rectangle2D.Float(25, 25, w - 50, h - 50));
+                g.setColor(alpha(GOLD, 0.9f * fa));
+                diamond(g, 18, 18, 5); diamond(g, w - 18, 18, 5);
+                diamond(g, 18, h - 18, 5); diamond(g, w - 18, h - 18, 5);
+
+                // logo: warm glow, ground shadow, slow fade-in with a slight rise and grow
+                float la = prog(t, 250, 1600);
+                int logoTop = 52;
+                float lcy = logoTop + LOGO_H / 2f;
+                float pulse = 0.85f + 0.15f * (float) Math.sin(t * 0.0021);
+                g.setPaint(new RadialGradientPaint(new Point2D.Float(cx, lcy), 230f,
+                        new float[] { 0f, 1f },
+                        new Color[] { alpha(GOLD_LIGHT, 0.26f * la * pulse), alpha(GOLD_LIGHT, 0f) }));
+                g.fill(new Ellipse2D.Float(cx - 230, lcy - 230, 460, 460));
+                for (int i = 0; i < 6; i++) {
+                    float ew = 230 - i * 24, eh = 22 - i * 3;
+                    g.setColor(alpha(INK, 0.022f * la));
+                    g.fill(new Ellipse2D.Float(cx - ew / 2, logoTop + LOGO_H * 0.885f - eh / 2 + 6, ew, eh));
+                }
+                int lh = Math.round(LOGO_H * (0.92f + 0.08f * la));
+                int lw2 = Math.round(LOGO.getWidth() * (lh / (float) LOGO.getHeight()));
+                Graphics2D lg = (Graphics2D) g.create();
+                lg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                lg.setComposite(AlphaComposite.SrcOver.derive(la));
+                lg.drawImage(LOGO, Math.round(cx - lw2 / 2f), logoTop + (LOGO_H - lh) / 2 + Math.round((1f - la) * 10f),
+                        lw2, lh, null);
+                lg.dispose();
+
+                // title: letters appear one by one, then a soft light sweeps across
+                final String T = "ROYAL GAMBIT";
+                Map<TextAttribute, Object> m = new HashMap<>();
+                m.put(TextAttribute.FAMILY, SERIF);
+                m.put(TextAttribute.SIZE, 52f);
+                m.put(TextAttribute.TRACKING, 0.16f);
+                Font tf = new Font(m);
+                java.awt.font.FontRenderContext frc = g.getFontRenderContext();
+                float titleY = logoTop + LOGO_H + 62;
+                double total = new java.awt.font.TextLayout(T, tf, frc).getAdvance();
+                float x0 = (float) ((w - total) / 2.0);
+                for (int i = 0; i < T.length(); i++) {
+                    if (T.charAt(i) == ' ') continue;
+                    float a = prog(t, 1700 + i * 90L, 750);
+                    double off = i == 0 ? 0 : new java.awt.font.TextLayout(T.substring(0, i), tf, frc).getAdvance();
+                    java.awt.font.TextLayout cl = new java.awt.font.TextLayout(String.valueOf(T.charAt(i)), tf, frc);
+                    g.setColor(alpha(NAVY, a));
+                    cl.draw(g, x0 + (float) off, titleY + (1f - a) * 12f);
+                }
+                float sp = (t - 3400) / 1300f;
+                if (sp > 0f && sp < 1f) {
+                    Graphics2D sg = (Graphics2D) g.create();
+                    Shape outline = new java.awt.font.TextLayout(T, tf, frc)
+                            .getOutline(AffineTransform.getTranslateInstance(x0, titleY));
+                    sg.clip(outline);
+                    float e = sp * sp * (3f - 2f * sp);
+                    float sx = x0 - 140 + (float) (total + 280) * e;
+                    sg.setPaint(new LinearGradientPaint(sx - 110, 0, sx + 110, 0,
+                            new float[] { 0f, 0.5f, 1f },
+                            new Color[] { alpha(GOLD_LIGHT, 0f), alpha(GOLD_LIGHT, 0.95f), alpha(GOLD_LIGHT, 0f) }));
+                    sg.fillRect(0, (int) titleY - 70, w, 100);
+                    sg.dispose();
+                }
+
+                // ornamental divider
+                float da = prog(t, 2900, 1100);
+                float dy = titleY + 26;
+                float half = 170 * da;
+                g.setStroke(new BasicStroke(1.2f));
+                g.setColor(alpha(GOLD_DEEP, 0.85f * da));
+                g.draw(new Line2D.Float(cx - 16 - half, dy, cx - 16, dy));
+                g.draw(new Line2D.Float(cx + 16, dy, cx + 16 + half, dy));
+                diamond(g, cx, dy, 5.5);
+
+                // tagline (wide letter-spacing)
+                float ga = prog(t, 3300, 1100);
+                Map<TextAttribute, Object> tm = new HashMap<>();
+                tm.put(TextAttribute.FAMILY, SANS);
+                tm.put(TextAttribute.SIZE, 14f);
+                tm.put(TextAttribute.TRACKING, 0.34f);
+                centered(g, TAGLINE, new Font(tm), dy + 36 + (1f - ga) * 6f, alpha(GOLD_DEEP, ga));
+
+                // slim progress line and skip hint
+                float pa = prog(t, 900, 900);
+                int bw = 200, bx = Math.round(cx - bw / 2f), by = h - 74;
+                float pr = Math.min(1f, t / (float) (TOTAL_MS - FADE_OUT_MS));
+                g.setColor(alpha(NAVY, 0.12f * pa));
+                g.fillRect(bx, by, bw, 2);
+                g.setPaint(new GradientPaint(bx, 0, alpha(GOLD_DARK, pa), bx + bw, 0, alpha(GOLD_LIGHT, pa)));
+                g.fillRect(bx, by, Math.round(bw * pr), 2);
+                float ha = prog(t, 2200, 1000);
+                centered(g, "Click or press any key to skip", new Font(SANS, Font.PLAIN, 11), h - 44,
+                        alpha(new Color(0x6A6F7A), 0.8f * ha));
+
+                // gentle fade into the next screen
+                float out = Math.max(0f, Math.min(1f, (t - (TOTAL_MS - FADE_OUT_MS)) / (float) FADE_OUT_MS));
+                if (out > 0f) {
+                    out = out * out * (3f - 2f * out);
+                    g.setColor(alpha(BG_DARK, out));
+                    g.fillRect(0, 0, w, h);
+                }
+            }
+
+            void centered(Graphics2D g, String s, Font f, float cy, Color c) {
+                java.awt.font.TextLayout tl = new java.awt.font.TextLayout(s, f, g.getFontRenderContext());
+                g.setColor(c);
+                tl.draw(g, (float) ((getWidth() - tl.getAdvance()) / 2.0), cy);
+            }
+
+            @Override protected void paintComponent(Graphics g0) {
+                Graphics2D g = (Graphics2D) g0.create();
+                aa(g);
+                int w = getWidth(), h = getHeight();
+                long t = System.currentTimeMillis() - start;
+                if (LOGO != null) { paintElegant(g, w, h, t); g.dispose(); return; }
+                boolean logoMode = LOGO != null;
+                boolean light = logoMode || BG_IMAGE != null;
+
+                // background
+                if (logoMode) {
+                    g.setColor(LOGO_BG);
+                    g.fillRect(0, 0, w, h);
+                } else if (!paintCover(g, w, h)) {
+                    g.setPaint(new GradientPaint(0, 0, BG_DARK, w, h, BG_LIGHT));
+                    g.fillRect(0, 0, w, h);
+                    // faint checkerboard band that fades in behind the pieces
+                    float bandA = ramp(t, 0, 900) * 0.55f;
+                    int cell = 60, rows = 2, y0 = 90;
+                    int cols = w / cell + 2;
+                    for (int r = 0; r < rows; r++)
+                        for (int c = 0; c < cols; c++) {
+                            g.setColor(alpha(((r + c) % 2 == 0) ? TILE_LIGHT : TILE_DARK, bandA));
+                            g.fillRect(c * cell - (cell / 2), y0 + r * cell, cell, cell);
+                        }
+                }
+
+                Color pieceCol = light ? NAVY : PIECE;
+                Color titleCol = light ? NAVY : GOLD;
+                Color tagCol   = light ? GOLD_DEEP : MUTED;
+
+                if (logoMode) {
+                    // logo eases in: fades up and grows slightly
+                    float a = ramp(t, 200, 1000);
+                    int lh = (int) (LOGO_H * (0.86f + 0.14f * a));
+                    int lw2 = Math.round(LOGO.getWidth() * (lh / (float) LOGO.getHeight()));
+                    Graphics2D lg = (Graphics2D) g.create();
+                    lg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                    lg.setComposite(AlphaComposite.SrcOver.derive(Math.max(0f, Math.min(1f, a))));
+                    lg.drawImage(LOGO, (w - lw2) / 2, 24 + (LOGO_H - lh) / 2, lw2, lh, null);
+                    lg.dispose();
+                } else {
+                    // chess pieces rise in one after another
+                    Font pf = new Font(SYMBOL, Font.PLAIN, 64);
+                    g.setFont(pf);
+                    int step = 84, x0 = (w - step * PIECES.length()) / 2 + 10;
+                    for (int i = 0; i < PIECES.length(); i++) {
+                        float a = ramp(t, 300 + i * 170L, 600);
+                        float rise = (1f - a) * 26f;
+                        boolean queen = i == 1;
+                        g.setColor(alpha(queen ? GOLD : pieceCol, a));
+                        g.drawString(String.valueOf(PIECES.charAt(i)), x0 + i * step, 175 + rise);
+                    }
+                }
+
+                // vertical layout (title block sits lower when the larger logo is shown)
+                int titleY = logoMode ? 342 : 300, ruleY = logoMode ? 362 : 322, tagY = logoMode ? 396 : 362;
+
+                // title
+                float ta = ramp(t, 1300, 900);
+                Map<TextAttribute, Object> m = new HashMap<>();
+                m.put(TextAttribute.FAMILY, SERIF);
+                m.put(TextAttribute.SIZE, logoMode ? 54f : 72f);
+                m.put(TextAttribute.TRACKING, 0.14f - 0.06f * ta);     // letters glide together
+                centered(g, "ROYAL GAMBIT", new Font(m), titleY + (1f - ta) * 14f, alpha(titleCol, ta));
+
+                // gold rule that grows from the centre
+                float la = ramp(t, 2000, 700);
+                int lw = (int) (360 * la);
+                g.setColor(alpha(logoMode ? GOLD_DEEP : GOLD, la));
+                g.fillRect((w - lw) / 2, ruleY, lw, 2);
+
+                // tagline
+                float ga = ramp(t, 2300, 800);
+                centered(g, TAGLINE, taglineFont(15), tagY, alpha(tagCol, ga));
+
+                // progress bar
+                int bw = 280, bx = (w - bw) / 2, by = h - 84;
+                float prog = Math.min(1f, t / (float) (TOTAL_MS - 400));
+                g.setColor(alpha(light ? NAVY : TILE_LIGHT, 0.45f));
+                g.fillRoundRect(bx, by, bw, 4, 4, 4);
+                g.setPaint(new GradientPaint(bx, 0, GOLD_DARK, bx + bw, 0, GOLD_LIGHT));
+                g.fillRoundRect(bx, by, (int) (bw * prog), 4, 4, 4);
+
+                // skip hint
+                float ha = ramp(t, 1500, 800);
+                centered(g, "Click or press any key to skip", new Font(SANS, Font.PLAIN, 12), h - 40,
+                        alpha(light ? new Color(0x5A5F6B) : MUTED, ha));
+
+                // fade out to the dark background at the very end
+                float lin = Math.max(0f, Math.min(1f, (t - (TOTAL_MS - 450)) / 450f));
+                if (lin > 0f) {
+                    g.setColor(alpha(BG_DARK, lin));
+                    g.fillRect(0, 0, w, h);
+                }
+                g.dispose();
+            }
+        }
+    }
+
+    // ---------- Stay signed in until Log Out ----------
+    static final String SESSION_KEY = "sessionUser";
+    static Preferences sessionPrefs() { return Preferences.userNodeForPackage(RoyalGambit.class); }
+    static void flushPrefs(Preferences p) { try { p.flush(); } catch (Exception ignored) { } }
+    /** Forgets the signed-in user (called on Log Out). */
+    static void clearSession() {
+        Preferences p = sessionPrefs();
+        p.remove(SESSION_KEY);
+        flushPrefs(p);
+    }
+
+    /** Startup: go straight to the main menu if someone is still signed in, otherwise show Create Account. */
+    static void startApp() {
+        String user = sessionPrefs().get(SESSION_KEY, "");
+        if (!user.isEmpty()) launchPage("open", user);
+        else showRegister();
+    }
+
+    /** Shows the login screen (used after Log Out). */
     static void showLogin() {
+        clearSession();                                 // logged out -> next run shows registration/login again
         SwingUtilities.invokeLater(() -> {
             App app = new App();
             app.form.setMode(false);                    // open on "Welcome Back"
@@ -1546,12 +1912,12 @@ public class RoyalGambit {
     static void showRegister() {
         App app = new App();
         app.setVisible(true);
-        app.form.user.field.requestFocusInWindow(); // gold focus ring on Username, like the reference
+        app.form.user.field.requestFocusInWindow(); // gold focus ring on Username, like the reference 
     }
 
     public static void main(String[] args) {
         System.setProperty("awt.useSystemAAFontSettings", "on");
-        // Loading splash first, then the Create Account screen
-        SwingUtilities.invokeLater(() -> LoadingSplash.show(RoyalGambit::showRegister));
+        // Intro opening first, then straight to the Create Account screen
+        SwingUtilities.invokeLater(() -> Intro.show(RoyalGambit::startApp));
     }
 }
